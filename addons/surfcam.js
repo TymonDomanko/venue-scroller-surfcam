@@ -10,11 +10,23 @@
     if (window.Hls) return Promise.resolve();
     return hlsLoad || (hlsLoad = new Promise(function (ok, no) { var s = document.createElement('script'); s.src = BASE + 'js/hls.light.min.js'; s.onload = ok; s.onerror = no; document.head.appendChild(s); }));
   }
+  var live = {};   // stream address -> one <video> kept running in the background, so a page that comes round shows picture straight away
+  function ensure(src, fit) {
+    var v = live[src];
+    if (!v) {
+      v = live[src] = document.createElement('video');
+      v.className = 'sc-img'; v.muted = true; v.defaultMuted = true; v.playsInline = true; v.autoplay = true;
+      play(v, src);
+    }
+    v.style.objectFit = fit === 'contain' ? 'contain' : 'cover';
+    return v;
+  }
   function play(v, src) {
     if (v.canPlayType('application/vnd.apple.mpegurl')) { v.src = src; v.play().catch(function () {}); return; }
     loadHls().then(function () {
       if (!window.Hls || !Hls.isSupported()) return;
-      var h = new Hls({ liveSyncDurationCount: 3, maxBufferLength: 10 });
+      // stay several segments behind the live edge (about 9 s) so short network stalls don't make the picture stutter
+      var h = new Hls({ lowLatencyMode: false, liveSyncDurationCount: 6, liveMaxLatencyDurationCount: 14, maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 10, maxBufferHole: 0.5, nudgeMaxRetry: 10, enableWorker: true });
       v._hls = h; h.loadSource(src); h.attachMedia(v);
       h.on(Hls.Events.ERROR, function (e, d) { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) h.startLoad(); else h.recoverMediaError(); } });
       v.play().catch(function () {});
@@ -71,7 +83,7 @@
           var src = live ? '' : url(w);
           var img = live
             ? (streamOf(w)
-              ? '<video class="sc-img" muted playsinline autoplay style="object-fit:' + ctx.esc(w.fit === 'contain' ? 'contain' : 'cover') + '"></video>'
+              ? '<div class="sc-vid"></div>'
               : '<div class="sc-none">Add the stream address in settings</div>')
             : src
             ? '<img class="sc-img" alt="" referrerpolicy="no-referrer" style="object-fit:' + ctx.esc(w.fit === 'contain' ? 'contain' : 'cover') + '" src="' + ctx.esc(src) + '">'
@@ -80,12 +92,15 @@
             (w.caption ? '<div class="sc-cap" data-fs="30">' + ctx.esc(w.caption) + '</div>' : '') + strip(w, ctx) + '</div>';
         },
         mount: function (el, w) {
-          var v = el.querySelector('video.sc-img');
-          if (v && streamOf(w)) play(v, streamOf(w));
+          var box = el.querySelector('.sc-vid');
+          if (!box || !streamOf(w)) return;
+          var v = ensure(streamOf(w), w.fit);
+          box.appendChild(v);   // moves the running player in; it keeps playing across redraws
+          if (v.paused) v.play().catch(function () {});
         },
         tick: function (el, w) {
           var v = el.querySelector('video.sc-img');
-          if (v && v.paused && v.readyState > 0) v.play().catch(function () {});
+          if (v && v.paused) v.play().catch(function () {});
           var img = el.querySelector('img.sc-img');
           var every = Math.max(10, +w.every || 60) * 1000;
           if (!img || Date.now() - (+el.dataset.t || 0) < every) return;
@@ -101,17 +116,20 @@
       surfcam: { name: 'Surf cam', make: function (W) { return [W('surfcam', 2, 2, 44, 23)]; } }
     },
     data: {
-      id: 'surf', every: 1800,
+      id: 'surf', every: 1800, always: true,   // always: starts the live players at boot, before their page is shown
       sig: function (ctx) { return ''; },
       fetch: async function (ctx) {
-        var lat = -33.8915, lon = 151.2767;
+        var lat = -33.8915, lon = 151.2767, strip = false;
         try {
-          var cfg = VS.config; var pg = cfg && cfg.pages || [];
+          var pg = (VS.config && VS.config.pages) || [];
           for (var i = 0; i < pg.length; i++) for (var j = 0; j < (pg[i].widgets || []).length; j++) {
             var w = pg[i].widgets[j];
-            if (w.type === 'surfcam' && w.strip) { lat = +w.lat || lat; lon = +w.lon || lon; }
+            if (w.type !== 'surfcam') continue;
+            if (w.mode !== 'Still image' && streamOf(w)) ensure(streamOf(w), w.fit);
+            if (w.strip) { strip = true; lat = +w.lat || lat; lon = +w.lon || lon; }
           }
         } catch (e) {}
+        if (!strip) return null;
         var u = 'https://marine-api.open-meteo.com/v1/marine?latitude=' + lat + '&longitude=' + lon +
           '&current=wave_height,wave_direction,swell_wave_height,swell_wave_period,swell_wave_direction,sea_surface_temperature&timezone=auto';
         var r = await fetch(u);
