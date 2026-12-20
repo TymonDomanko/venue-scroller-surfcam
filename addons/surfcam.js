@@ -16,6 +16,8 @@
     if (!v) {
       v = live[src] = document.createElement('video');
       v.className = 'sc-img'; v.muted = true; v.defaultMuted = true; v.playsInline = true; v.autoplay = true;
+      v._born = Date.now(); v._t = 0;   // _t = last time the picture moved; the still-image fallback uses it
+      v.addEventListener('timeupdate', function () { if (v.currentTime !== v._ct) { v._ct = v.currentTime; v._t = Date.now(); } });
       play(v, src);
     }
     v.style.objectFit = fit === 'contain' ? 'contain' : 'cover';
@@ -28,7 +30,7 @@
       // stay several segments behind the live edge (about 9 s) so short network stalls don't make the picture stutter
       var h = new Hls({ lowLatencyMode: false, liveSyncDurationCount: 6, liveMaxLatencyDurationCount: 14, maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 10, maxBufferHole: 0.5, nudgeMaxRetry: 10, enableWorker: true });
       v._hls = h; h.loadSource(src); h.attachMedia(v);
-      h.on(Hls.Events.ERROR, function (e, d) { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) h.startLoad(); else h.recoverMediaError(); } });
+      h.on(Hls.Events.ERROR, function (e, d) { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) setTimeout(function () { h.startLoad(); }, 3000); else h.recoverMediaError(); } });
       v.play().catch(function () {});
     });
   }
@@ -36,6 +38,14 @@
     'North Bondi: Surf Watch South': 'https://s156.ipcamlive.com/streams/9c4ut9aadhf0td1xn/stream.m3u8'
   };
   function streamOf(w) { return CAMS[w.camera] || String(w.stream || '').trim(); }
+  // Snapshot used in place of the video when the video can't play (slow or blocked connection). Blank setting = derived from an IPCamLive stream address.
+  function snapOf(w) {
+    var u = String(w.snap || '').trim();
+    if (u) return u;
+    var s = streamOf(w);
+    return /\/stream\.m3u8$/.test(s) ? s.replace(/stream\.m3u8$/, 'snapshot.jpg') : '';
+  }
+  function videoBad(v) { var now = Date.now(); return now - v._born > 15000 && now - v._t > 10000; }   // nothing playing for 10 s (15 s allowed at start)
   var DIRS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
   function dir(d) { return d == null ? '' : DIRS[Math.round(((+d % 360) + 360) % 360 / 22.5) % 16]; }
   function n1(v) { return v == null || isNaN(v) ? '–' : (Math.round(v * 10) / 10).toString(); }
@@ -58,15 +68,16 @@
   VS.addon({
     id: 'surfcam',
     name: 'Surf cam',
-    version: '1.0.0',
+    version: '1.1.0',
     widgets: {
       surfcam: {
         label: 'Surf cam',
-        defaults: { w: 30, h: 17, mode: 'Live video (HLS)', camera: 'North Bondi: Surf Watch South', stream: '', image: '', every: 60, strip: true, lat: -33.8915, lon: 151.2767, caption: 'North Bondi, live', fit: 'cover', color: '' },
+        defaults: { w: 30, h: 17, mode: 'Live video (HLS)', camera: 'North Bondi: Surf Watch South', stream: '', image: '', every: 60, strip: true, snap: '', lat: -33.8915, lon: 151.2767, caption: 'North Bondi, live', fit: 'cover', color: '' },
         fields: [
           ['mode', 'Camera source', 'sel', ['Live video (HLS)', 'Still image']],
           ['camera', 'Camera', 'sel', Object.keys(CAMS).concat(['Custom stream address']), function (w) { return w.mode !== 'Still image'; }],
           ['stream', 'Stream address (.m3u8)', 'text', null, function (w) { return w.mode !== 'Still image' && !CAMS[w.camera]; }],
+          ['snap', 'Backup snapshot address (blank = automatic)', 'text', null, function (w) { return w.mode !== 'Still image'; }],
           ['image', 'Camera image address', 'text', null, function (w) { return w.mode === 'Still image'; }],
           ['every', 'Refresh every (seconds)', 'num', null, function (w) { return w.mode === 'Still image'; }],
           ['fit', 'Picture fit', 'sel', ['cover', 'contain']],
@@ -100,6 +111,23 @@
         tick: function (el, w) {
           var v = el.querySelector('video.sc-img');
           if (v && v.paused) v.play().catch(function () {});
+          var box = el.querySelector('.sc-vid');
+          if (box && v) {   // video won't play: show the snapshot (refreshed every 20 s) until it recovers
+            var still = box.querySelector('img.sc-still'), snap = snapOf(w);
+            if (snap && videoBad(v)) {
+              if (!still) {
+                still = document.createElement('img'); still.className = 'sc-img sc-still'; still.alt = ''; still.referrerPolicy = 'no-referrer';
+                still.style.objectFit = w.fit === 'contain' ? 'contain' : 'cover';
+                box.appendChild(still);
+              }
+              if (Date.now() - (+still.dataset.t || 0) > 20000) {
+                still.dataset.t = Date.now();
+                var q = new Image(), nx = snap + (snap.indexOf('?') < 0 ? '?' : '&') + '_=' + Date.now();
+                q.onload = function () { still.src = nx; };
+                q.referrerPolicy = 'no-referrer'; q.src = nx;
+              }
+            } else if (still) still.remove();
+          }
           var img = el.querySelector('img.sc-img');
           var every = Math.max(10, +w.every || 60) * 1000;
           if (!img || Date.now() - (+el.dataset.t || 0) < every) return;
