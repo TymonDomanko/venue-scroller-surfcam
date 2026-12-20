@@ -33,7 +33,7 @@
     });
   }
   var CAMS = {
-    'North Bondi: Surf Watch South': 'https://s116.ipcamlive.com/streams/74jpxztxm5qs9uojl/stream.m3u8',
+    'North Bondi: Surf Watch South': 'https://s156.ipcamlive.com/streams/9c4ut9aadhf0td1xn/stream.m3u8',
     'North Bondi: Surf Watch North': 'https://s126.ipcamlive.com/streams/7ec9awuenteoxidkm/stream.m3u8'
   };
   function streamOf(w) { return CAMS[w.camera] || String(w.stream || '').trim(); }
